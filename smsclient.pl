@@ -1,7 +1,7 @@
 #!/usr/bin/perl
 #
 #    SMS client for the Multicom MultiConnect rCell 100
-#    https://github.com/WillCodeForCats/rcell-smsclient
+#    https://github.com/Roller-Network/rcell-smsclient
 #
 #  Created: November 10, 2016
 #  Released: October 9, 2021
@@ -78,7 +78,7 @@ Usage: smsclient.pl [-c config] -p number
     -h  Show this help message
 
     Developed for the Multicom MultiConnect rCell 100
-    https://github.com/WillCodeForCats/rcell-smsclient
+    https://github.com/Roller-Network/rcell-smsclient
 EOF
 exit;
 

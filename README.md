@@ -18,7 +18,7 @@ Usage: smsclient.pl [-c config] -p number
     echo "test message" | smsclient.pl -p 9995550100
 
     Developed for the Multicom MultiConnect rCell 100
-    https://github.com/WillCodeForCats/rcell-smsclient
+    https://github.com/Roller-Network/rcell-smsclient
 
 ## Configuration
 
