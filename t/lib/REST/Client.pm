@@ -8,7 +8,8 @@ package REST::Client;
 #   STUB_WHOAMI  /api/whoami   (default 401: token not valid)
 #   STUB_LOGIN   /api/login    (default 200)
 #   STUB_POST    /api/sms/outbox POST (default 200)
-# A successful login returns the token "NEWTOKEN".
+# A successful login returns the token "NEWTOKEN", or the body in
+# STUB_LOGIN_BODY if that's set.
 
 use strict;
 use warnings;
@@ -37,7 +38,7 @@ sub GET {
     if ($endpoint eq 'login') {
         $self->{code} = _next_code('STUB_LOGIN', 200);
         $self->{content} = ($self->{code} eq '200')
-            ? '{"result":{"token":"NEWTOKEN"}}' : '{}';
+            ? ($ENV{STUB_LOGIN_BODY} // '{"result":{"token":"NEWTOKEN"}}') : '{}';
     }
     elsif ($endpoint eq 'whoami') {
         $self->{code} = _next_code('STUB_WHOAMI', 401);
