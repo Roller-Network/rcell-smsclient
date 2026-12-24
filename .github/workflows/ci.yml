@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Perl dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            librest-client-perl libjson-perl libwww-perl \
+            liblwp-protocol-https-perl libio-socket-ssl-perl
+
+      - name: Syntax check
+        run: perl -c smsclient.pl
+
+      - name: Help output
+        run: |
+          perl smsclient.pl -h | tee help.txt
+          grep -q 'Usage: smsclient.pl' help.txt
+
+      - name: Tests
+        run: |
+          if [ -d t ]; then
+            prove -v t/
+          else
+            echo "No t/ directory; skipping"
+          fi
