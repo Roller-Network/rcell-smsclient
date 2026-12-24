@@ -31,7 +31,8 @@ jobs:
             libjson-perl \
             libwww-perl \
             liblwp-protocol-https-perl \
-            libio-socket-ssl-perl
+            libio-socket-ssl-perl \
+            libconfig-inifiles-perl
       - name: Check Perl Syntax
         run: perl -c smsclient.pl
       # starts the script without contacting an rCell

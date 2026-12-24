@@ -1,0 +1,23 @@
+# rcell-smsclient configuration
+# Install as /etc/rcell-smsclient.conf (or pass -c FILE). This file holds
+# the rCell password: make it readable only by the user that runs smsclient.
+#
+# INI format: settings go in the [rcell] section. Values are used exactly as
+# written (no quotes needed), so put comments on their own lines. Any
+# setting left out uses the default shown.
+
+[rcell]
+# URL of your rCell
+host = https://rcell
+
+# API user and password used to submit messages
+username = rcelluser
+password = rcellpassword
+
+# The rCell uses a self-signed certificate by default, which will not verify.
+# Set ssl_verify = 1 (and optionally ssl_ca_file) if you install one that does.
+#ssl_verify = 0
+#ssl_ca_file =
+
+# Where the login token is saved between runs
+#token_file = /tmp/smsclient.dat
