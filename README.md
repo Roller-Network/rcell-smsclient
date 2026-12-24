@@ -1,4 +1,5 @@
 # rcell-smsclient
+
 SMS client for the Multicom MultiConnect rCell 100
 
 Usage: smsclient.pl [-c config] -p number
@@ -38,19 +39,23 @@ Values are used exactly as written, so don't quote them, and put comments
 (`#` or `;`) on their own lines. An unknown section or setting, or one set
 twice, is an error.
 
-| Setting       | Default          | Meaning                                         |
-|---------------|------------------|-------------------------------------------------|
-| `host`        | `https://rcell`  | URL of your rCell                               |
-| `username`    | `rcelluser`      | API user used to submit messages                |
-| `password`    | `rcellpassword`  | Password for `username`                         |
-| `ssl_verify`  | `0`              | Verify the rCell's certificate (off by default, since it's self-signed) |
-| `ssl_ca_file` | (none)           | CA file to verify against when `ssl_verify = 1` |
-| `token_file`  | `/tmp/smsclient.dat` | Where the login token is saved between runs |
+| Setting       | Default              | Meaning                            |
+| ------------- | -------------------- | ---------------------------------- |
+| `host`        | `https://rcell`      | URL of your rCell                  |
+| `username`    | `rcelluser`          | API user that submits messages     |
+| `password`    | `rcellpassword`      | Password for `username`            |
+| `ssl_verify`  | `0`                  | Verify the rCell's certificate     |
+| `ssl_ca_file` | (none)               | CA file used when `ssl_verify = 1` |
+| `token_file`  | `/tmp/smsclient.dat` | Where the login token is saved     |
+
+Certificate checks are off by default because the rCell ships with a
+self-signed certificate.
 
 Requires Perl with REST::Client, LWP::UserAgent, LWP::Protocol::https,
 IO::Socket::SSL, JSON and Config::IniFiles (on Debian or Ubuntu:
 `librest-client-perl libwww-perl liblwp-protocol-https-perl
 libio-socket-ssl-perl libjson-perl libconfig-inifiles-perl`).
 
-# MultiConnect® rCell 100 Series
-https://www.multitech.com/brands/multiconnect-rcell-100-series
+## MultiConnect® rCell 100 Series
+
+<https://www.multitech.com/brands/multiconnect-rcell-100-series>
