@@ -39,17 +39,29 @@ Values are used exactly as written, so don't quote them, and put comments
 (`#` or `;`) on their own lines. An unknown section or setting, or one set
 twice, is an error.
 
-| Setting       | Default              | Meaning                            |
-| ------------- | -------------------- | ---------------------------------- |
-| `host`        | `https://rcell`      | URL of your rCell                  |
-| `username`    | `rcelluser`          | API user that submits messages     |
-| `password`    | `rcellpassword`      | Password for `username`            |
-| `ssl_verify`  | `0`                  | Verify the rCell's certificate     |
-| `ssl_ca_file` | (none)               | CA file used when `ssl_verify = 1` |
-| `token_file`  | `/tmp/smsclient.dat` | Where the login token is saved     |
+| Setting        | Default              | Meaning                            |
+| -------------- | -------------------- | ---------------------------------- |
+| `host`         | `https://rcell`      | URL of your rCell                  |
+| `username`     | `rcelluser`          | API user that submits messages     |
+| `password`     | `rcellpassword`      | Password for `username`            |
+| `ssl_verify`   | `0`                  | Verify the rCell's certificate     |
+| `ssl_ca_file`  | (none)               | CA file used when `ssl_verify = 1` |
+| `token_file`   | `/tmp/smsclient.dat` | Where the login token is saved     |
+| `retries`      | `5`                  | Attempts to send a message         |
+| `retry_delay`  | `2`                  | Seconds between attempts           |
+| `http_timeout` | `15`                 | Seconds to wait for the rCell      |
 
 Certificate checks are off by default because the rCell ships with a
 self-signed certificate.
+
+## Exit status
+
+smsclient exits 0 once the rCell accepts the message. It exits 1, with the
+reason on standard error, if the message wasn't sent: the rCell couldn't be
+reached, login failed, the rCell rejected the message, or every attempt
+failed. A rejected or stale login token (HTTP 401 or 403) is replaced by
+logging in again once. Other 4xx responses are not retried, since the rCell
+won't accept the message however often it's sent; 408 and 429 are.
 
 Requires Perl with REST::Client, LWP::UserAgent, LWP::Protocol::https,
 IO::Socket::SSL, JSON and Config::IniFiles (on Debian or Ubuntu:
