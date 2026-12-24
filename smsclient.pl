@@ -27,8 +27,7 @@ use strict;
 use Getopt::Std;
 use REST::Client;
 use JSON;
-use Fcntl;
-use Fcntl qw(:flock);
+use Fcntl qw(O_WRONLY O_CREAT O_EXCL);
 use LWP::UserAgent;
 use IO::Socket::SSL;
 use Config::IniFiles;
@@ -112,7 +111,7 @@ $sms->setHost($smshost);
 my $json = JSON->new->allow_nonref;
 
 # get token
-my $token = datafile("token");
+my $token = read_token() // '';
 
 # check token
 $sms->GET("/api/whoami?token=$token");
@@ -139,8 +138,8 @@ if ($sms->responseCode() ne '200' ){
 
     # save token to file
     my $resp = $json->decode( $sms->responseContent() );
-    datafile("token", $resp->{result}->{token});
     $token = $resp->{result}->{token};
+    write_token($token) if $token;
 }
 
 print "Ready!\n" if $doDebug;
@@ -208,42 +207,43 @@ sub load_config {
     return;
 }
 
-sub datafile {
-    my ($key, $value) = @_;
-    my %pref;
-
-    my $PREFS = $config{token_file};
-    my $SEMAPHORE = "$PREFS.lock";
-
-    open(my $lock, '>', $SEMAPHORE) or die "Can't open $SEMAPHORE ($!)";
-    flock($lock, LOCK_EX);
-
-    # get current key-value pairs
-    if (-r $PREFS) {
-        open(my $in, '<', $PREFS) or die "Can't open $PREFS ($!)";
-        while (<$in>) {
-            s/\r?\n$//;
-            s/^#//;
-            if (/([^=]+)=(.*)/) {
-                $pref{substr($1, 0, 512)} = substr($2, 0, 512);
-            }
-        }
-        close $in;
+# The token is saved on a line of its own. Also reads the "token=..."
+# format older versions wrote, so an existing token file keeps working.
+sub read_token {
+    open(my $fh, '<', $config{token_file}) or return;
+    my $token;
+    while (my $line = <$fh>) {
+        $line =~ s/\r?\n$//;
+        next if $line =~ /^#/ || $line !~ /\S/;
+        ($token = $line) =~ s/^token=//;
+        last;
     }
+    close $fh;
+    return (defined($token) && length($token)) ? substr($token, 0, 512) : undef;
+}
 
-    if ($value) {
-        $pref{$key} = $value;
+# Write to a temporary file and rename it into place, so a concurrent run
+# never reads a partly written token. The token is a live rCell session,
+# so only the owner can read the file. Failing to save it isn't fatal: the
+# next run just logs in again.
+sub write_token {
+    my ($token) = @_;
+    my $file = $config{token_file};
+    my $tmp = "$file.$$";
 
-        open(my $out, '>', $PREFS) or die "Can't open $PREFS ($!)";
-        print $out "# DO NOT ALTER THIS FILE!\n";
-        for (sort keys %pref) {
-            print $out "$_=$pref{$_}\n";
-        }
-        close $out;
+    unlink $tmp;
+    my $fh;
+    if (!sysopen($fh, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0600)) {  ## no critic (ProhibitBitwiseOperators)
+        warn "Can't save token to $file ($!)\n";
+        return;
     }
+    print $fh "$token\n";
+    close $fh;
 
-    close $lock;
-
-    return $pref{$key};
+    if (!rename($tmp, $file)) {
+        warn "Can't save token to $file ($!)\n";
+        unlink $tmp;
+    }
+    return;
 }
 

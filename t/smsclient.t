@@ -25,7 +25,8 @@ my $run    = 0;
 #                        line is added to [rcell] unless the config sets it
 #                        or has no [rcell] section)
 #   env    => {...}      STUB_* response codes
-#   token  => '...'      token already saved from an earlier run
+#   token  => '...'      token already saved from an earlier run, in the
+#                        old "token=..." format
 # Returns { exit, out, err, calls => [[method, args...], ...], token_file }
 sub run_client {
     my (%o) = @_;
@@ -240,7 +241,7 @@ for my $number ('555123456', '55512345678', '555-123-4567', 'abcdefghij') {
 
 {
     my $r = run_client(config => $config, args => ['-p', '5551234567'], stdin => "hi\n");
-    like(read_file($r->{token_file}), qr/^token=NEWTOKEN$/m, 'token saved to token_file after login');
+    is(read_file($r->{token_file}), "NEWTOKEN\n", 'token saved to token_file after login');
     my ($post) = calls_of($r, 'POST');
     is($post->[1], '/api/sms/outbox?token=NEWTOKEN', 'message sent with the new token');
 }
@@ -255,6 +256,32 @@ for my $number ('555123456', '55512345678', '555-123-4567', 'abcdefghij') {
 }
 
 {
+    my $token = "$dir/bare.token";
+    write_file($token, "BARE\n");
+    my $r = run_client(config => "[rcell]\ntoken_file = $token\n", env => { STUB_WHOAMI => 200 },
+        args => ['-p', '5551234567'], stdin => "hi\n");
+    is_deeply([ map { $_->[1] } calls_of($r, 'GET') ], ['/api/whoami?token=BARE'],
+        'token saved on a line of its own is read');
+}
+
+{
+    my $r = run_client(config => $config, args => ['-p', '5551234567'], stdin => "hi\n");
+    my $mode = (stat($r->{token_file}))[2] % oct(1000);    # permission bits
+    is(sprintf('%04o', $mode), '0600', 'token file readable only by its owner');
+    ok(!-e "$r->{token_file}.lock", 'no lock file left beside the token file');
+    my @left = grep { /^\Q$r->{token_file}\E\./ } glob("$dir/*");
+    is_deeply(\@left, [], 'no temporary token files left behind');
+}
+
+{
+    my $r = run_client(config => "${config}token_file = $dir/no-such-dir/token\n",
+        args => ['-p', '5551234567'], stdin => "hi\n");
+    is($r->{exit}, 0, 'token that cannot be saved does not stop the send');
+    like($r->{err}, qr/Can't save token to \Q$dir\E\/no-such-dir\/token/, 'failure to save the token reported');
+    is(scalar(calls_of($r, 'POST')), 1, 'message sent even though the token was not saved');
+}
+
+{
     my $r = run_client(config => $config, token => 'STALE', env => { STUB_LOGIN => '409,200' },
         args => ['-p', '5551234567'], stdin => "hi\n");
     my @gets = map { $_->[1] } calls_of($r, 'GET');
@@ -264,7 +291,7 @@ for my $number ('555123456', '55512345678', '555-123-4567', 'abcdefghij') {
         '/api/logout?username=alice&password=s3cr;et',
         '/api/login?username=alice&password=s3cr;et',
     ], 'login conflict (409) forces a logout and logs in again');
-    like(read_file($r->{token_file}), qr/^token=NEWTOKEN$/m, 'token replaced after forced logout');
+    is(read_file($r->{token_file}), "NEWTOKEN\n", 'old-format token replaced after forced logout');
 }
 
 {
