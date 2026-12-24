@@ -31,49 +31,38 @@ use Fcntl;
 use Fcntl qw(:flock);
 use LWP::UserAgent;
 use IO::Socket::SSL;
+use Config::IniFiles;
 use Data::Dumper;
 
 #
-# BEGIN Configuration
+# Configuration defaults. Don't edit these here: set them in
+# /etc/rcell-smsclient.conf (or the file given with -c). See
+# rcell-smsclient.conf.example.
 #
-
-# smshost
-# URL of your multitech rcell
-my $smshost = "https://rcell";
-
-# rcelluser
-# username used to connect to the api to submit messages
-my $rcelluser = "rcelluser";
-
-# rcellpassword
-# password for 'rcelluser'
-my $rcellpassword = "rcellpassword";
-
-# SSL Configuration Options
-# The rCell uses a self-signed certificate by default, which will not verify.
-# If you change the certificate on the rCell, change the SSL settings here.
-# 
-my $ua = LWP::UserAgent->new();
-$ua->ssl_opts( 
-        verify_hostname => 0,
-        SSL_verify_mode => SSL_VERIFY_NONE,
-        #SSL_ca_file => '',
-        #SSL_ca_path => '',
-        );
-        
-#
-# END Configuration
-#
+my %config = (
+    # URL of your multitech rcell
+    host        => "https://rcell",
+    # username and password used to connect to the api to submit messages
+    username    => "rcelluser",
+    password    => "rcellpassword",
+    # The rCell uses a self-signed certificate by default, which will not
+    # verify. If you install a certificate that does, set ssl_verify = 1
+    # (and ssl_ca_file if it isn't signed by a CA in the system store).
+    ssl_verify  => 0,
+    ssl_ca_file => "",
+    # where the login token is saved between runs
+    token_file  => "/tmp/smsclient.dat",
+);
 
 
 my %options = ();
-getopts("hvp:", \%options);
+getopts("hvp:c:", \%options);
 my $doDebug = ($options{'v'}) ? 1 : 0;
 
 if (defined($options{'h'}) || !defined($options{'p'})) {
     print <<'EOF';
 
-Usage: smsclient.pl -p number
+Usage: smsclient.pl [-c config] -p number
 
     Takes SMS content on standard input and sends on EOF
 
@@ -84,6 +73,7 @@ Usage: smsclient.pl -p number
     -p  Phone number to send SMS to
 
     Other options:
+    -c  Config file (default /etc/rcell-smsclient.conf)
     -v  Verbose mode
     -h  Show this help message
 
@@ -92,6 +82,24 @@ Usage: smsclient.pl -p number
 EOF
 exit;
 
+}
+
+my $configFile = $options{'c'} // "/etc/rcell-smsclient.conf";
+if (defined($options{'c'}) || -e $configFile) {
+    load_config($configFile, \%config);
+}
+
+my $smshost       = $config{host};
+my $rcelluser     = $config{username};
+my $rcellpassword = $config{password};
+
+my $ua = LWP::UserAgent->new();
+if ($config{ssl_verify}) {
+    $ua->ssl_opts(verify_hostname => 1, SSL_verify_mode => SSL_VERIFY_PEER);
+    $ua->ssl_opts(SSL_ca_file => $config{ssl_ca_file}) if $config{ssl_ca_file};
+}
+else {
+    $ua->ssl_opts(verify_hostname => 0, SSL_verify_mode => SSL_VERIFY_NONE);
 }
 
 # 10 digit NANP
@@ -177,42 +185,64 @@ print $sms->responseContent() if $doDebug;
 exit;
 
 
+# Settings come from the [rcell] section of an INI file. Anything else in
+# the file is an error, so a misspelled setting isn't silently ignored.
+sub load_config {
+    my ($file, $cfg) = @_;
+
+    open(my $fh, '<', $file) or die "Can't open $file ($!)\n";
+    close $fh;
+
+    my $ini = Config::IniFiles->new(-file => $file, -allowempty => 1)
+        or die "Can't load $file: " . join("; ", @Config::IniFiles::errors) . "\n";
+
+    for my $section ($ini->Sections) {
+        die "$file: unknown section [$section]\n" unless $section eq 'rcell';
+    }
+    for my $key ($ini->Parameters('rcell')) {
+        die "$file: unknown setting '$key' in [rcell]\n" unless exists $cfg->{$key};
+        my @values = $ini->val('rcell', $key);
+        die "$file: '$key' is set more than once in [rcell]\n" if @values > 1;
+        $cfg->{$key} = $values[0];
+    }
+    return;
+}
+
 sub datafile {
     my ($key, $value) = @_;
-    my $instance = "smsclient.dat";
-    my $tmpdir = "/tmp";
     my %pref;
 
-    my $PREFS = $tmpdir."/$instance";
-    my $SEMAPHORE = $tmpdir."/$instance.lock";
+    my $PREFS = $config{token_file};
+    my $SEMAPHORE = "$PREFS.lock";
 
-    open(LOCK, ">$SEMAPHORE") or die "Can't open $SEMAPHORE ($!)";
-    flock(LOCK, LOCK_EX);
+    open(my $lock, '>', $SEMAPHORE) or die "Can't open $SEMAPHORE ($!)";
+    flock($lock, LOCK_EX);
 
     # get current key-value pairs
     if (-r $PREFS) {
-    open(DATA, $PREFS) or die "Can't open $PREFS ($!)";
-        while (<DATA>) {
+        open(my $in, '<', $PREFS) or die "Can't open $PREFS ($!)";
+        while (<$in>) {
             s/\r?\n$//;
             s/^#//;
             if (/([^=]+)=(.*)/) {
                 $pref{substr($1, 0, 512)} = substr($2, 0, 512);
             }
         }
+        close $in;
     }
 
     if ($value) {
-        $pref{$key} = $value;       
-        
-        open(DATA, ">$PREFS") or die "Can't open $PREFS ($!)";
-        print DATA "# DO NOT ALTER THIS FILE!\n";
+        $pref{$key} = $value;
+
+        open(my $out, '>', $PREFS) or die "Can't open $PREFS ($!)";
+        print $out "# DO NOT ALTER THIS FILE!\n";
         for (sort keys %pref) {
-            print DATA "$_=$pref{$_}\n";
+            print $out "$_=$pref{$_}\n";
         }
-        close DATA;
+        close $out;
     }
 
-    close LOCK;
+    close $lock;
 
     return $pref{$key};
 }
