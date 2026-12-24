@@ -21,3 +21,10 @@ password = rcellpassword
 
 # Where the login token is saved between runs
 #token_file = /tmp/smsclient.dat
+
+# Attempts to send a message, and seconds to wait between attempts
+#retries = 5
+#retry_delay = 2
+
+# Seconds to wait for each response from the rCell
+#http_timeout = 15
