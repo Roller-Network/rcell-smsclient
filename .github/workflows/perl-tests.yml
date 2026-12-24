@@ -1,0 +1,48 @@
+---
+name: Perl Tests
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - master
+      - main
+permissions: read-all
+jobs:
+  test:
+    name: Perl Tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      # Ubuntu packages for every module smsclient.pl loads, so the syntax
+      # check below catches a missing or misspelled "use"
+      - name: Install Perl Modules
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            librest-client-perl \
+            libjson-perl \
+            libwww-perl \
+            liblwp-protocol-https-perl \
+            libio-socket-ssl-perl
+      - name: Check Perl Syntax
+        run: perl -c smsclient.pl
+      # starts the script without contacting an rCell
+      - name: Check Help Output
+        run: |
+          perl smsclient.pl -h | tee help.txt
+          grep -q 'Usage: smsclient.pl' help.txt
+      - name: Run Tests
+        run: |
+          if [ -d t ]; then
+            prove -v t/
+          else
+            echo "No t/ directory; skipping"
+          fi
