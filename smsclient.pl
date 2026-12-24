@@ -51,6 +51,11 @@ my %config = (
     ssl_ca_file => "",
     # where the login token is saved between runs
     token_file  => "/tmp/smsclient.dat",
+    # attempts to send a message, and seconds to wait between attempts
+    retries      => 5,
+    retry_delay  => 2,
+    # seconds to wait for each response from the rCell
+    http_timeout => 15,
 );
 
 
@@ -88,11 +93,16 @@ if (defined($options{'c'}) || -e $configFile) {
     load_config($configFile, \%config);
 }
 
+for my $key (qw(retries http_timeout)) {
+    die "$key must be a whole number of 1 or more\n" unless $config{$key} =~ /^[1-9][0-9]*$/;
+}
+die "retry_delay must be a whole number of seconds\n" unless $config{retry_delay} =~ /^[0-9]+$/;
+
 my $smshost       = $config{host};
 my $rcelluser     = $config{username};
 my $rcellpassword = $config{password};
 
-my $ua = LWP::UserAgent->new();
+my $ua = LWP::UserAgent->new(timeout => $config{http_timeout});
 if ($config{ssl_verify}) {
     $ua->ssl_opts(verify_hostname => 1, SSL_verify_mode => SSL_VERIFY_PEER);
     $ua->ssl_opts(SSL_ca_file => $config{ssl_ca_file}) if $config{ssl_ca_file};
@@ -106,7 +116,7 @@ if ($options{'p'} !~ /^[0-9]{10}$/) {
     die ("Invalid format for phone number.");
 }
 
-my $sms = REST::Client->new({ useragent => $ua });
+my $sms = REST::Client->new({ useragent => $ua, timeout => $config{http_timeout} });
 $sms->setHost($smshost);
 my $json = JSON->new->allow_nonref;
 
@@ -116,30 +126,17 @@ my $token = read_token() // '';
 # check token
 $sms->GET("/api/whoami?token=$token");
 
+# REST::Client reports a failed connection as a 500, so logging in would
+# only fail the same way
 if ($sms->responseCode() eq '500' ){
     print Dumper($sms) if $doDebug;
-    die $sms->responseContent();
+    fail("rCell error checking the login token (HTTP 500): " . $sms->responseContent());
 }
 
 # anything other than a 200 means we need to log in
 if ($sms->responseCode() ne '200' ){
-    # log in
-    print "Logging in..." if $doDebug;
-    $sms->GET("/api/login?username=$rcelluser&password=$rcellpassword");
-
-    # force logout
-    if ($sms->responseCode() eq '409') {
-        print " forcing logout..." if $doDebug;
-        $sms->GET("/api/logout?username=$rcelluser&password=$rcellpassword");
-        $sms->GET("/api/login?username=$rcelluser&password=$rcellpassword");
-    }
-    print " ok!\n" if $doDebug;
-    print Dumper($sms) if $doDebug;
-
-    # save token to file
-    my $resp = $json->decode( $sms->responseContent() );
-    $token = $resp->{result}->{token};
-    write_token($token) if $token;
+    $token = rcell_login();
+    write_token($token);
 }
 
 print "Ready!\n" if $doDebug;
@@ -163,26 +160,79 @@ my $smsJson = $json->encode ($smsScalar);
 print "\n$smsJson\n" if $doDebug;
 
 # send the message
-my $retries = 0;
-do {
+my $attempts = 0;
+my $relogged = 0;
+my $code;
+while ($attempts < $config{retries}) {
     $sms->POST(
             "/api/sms/outbox?token=$token",
             $smsJson,
             {'Content-type' => 'application/json'}
             );
-    if ($sms->responseCode() ne '200') {
-        $retries++;
-        sleep 2;
+    $code = $sms->responseCode();
+    last if $code eq '200';
+
+    # the token went stale: log in again and resend (not counted as an attempt)
+    if (($code eq '401' || $code eq '403') && !$relogged) {
+        $relogged = 1;
+        $token = rcell_login();
+        write_token($token);
+        next;
     }
-    else {
-        $retries = 6;
+
+    # any other 4xx means the rCell won't take this message, so retrying
+    # can't help; 408 (timeout) and 429 (too many requests) are worth a retry
+    if ($code =~ /^4/ && $code ne '408' && $code ne '429') {
+        fail("rCell rejected the message (HTTP $code): " . $sms->responseContent());
     }
-} while ($retries < 5);
+
+    $attempts++;
+    sleep $config{retry_delay} if $attempts < $config{retries};
+}
 
 print $sms->responseContent() if $doDebug;
 
+if ($code ne '200') {
+    fail("rCell did not accept the message after $config{retries} attempts (HTTP $code): "
+        . $sms->responseContent());
+}
+
 exit;
 
+
+# Log in and return the new token. Exits if the rCell doesn't give one.
+sub rcell_login {
+    print "Logging in..." if $doDebug;
+    $sms->GET("/api/login?username=$rcelluser&password=$rcellpassword");
+
+    # force logout
+    if ($sms->responseCode() eq '409') {
+        print " forcing logout..." if $doDebug;
+        $sms->GET("/api/logout?username=$rcelluser&password=$rcellpassword");
+        $sms->GET("/api/login?username=$rcelluser&password=$rcellpassword");
+    }
+    print Dumper($sms) if $doDebug;
+
+    my $code = $sms->responseCode();
+    my $resp = ($code eq '200') ? eval { $json->decode($sms->responseContent()) } : undef;
+    my $newToken = (ref($resp) eq 'HASH' && ref($resp->{result}) eq 'HASH')
+        ? $resp->{result}->{token} : undef;
+
+    if (!$newToken) {
+        print " failed!\n" if $doDebug;
+        fail("rCell login failed (HTTP $code): " . $sms->responseContent());
+    }
+    print " ok!\n" if $doDebug;
+    return $newToken;
+}
+
+# Report that the message wasn't sent and exit non-zero, so the caller (such
+# as Nagios) can tell.
+sub fail {
+    my ($message) = @_;
+    print STDERR "$message\n";
+    exit 1;
+}
 
 # Settings come from the [rcell] section of an INI file. Anything else in
 # the file is an error, so a misspelled setting isn't silently ignored.

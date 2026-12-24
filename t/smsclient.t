@@ -10,6 +10,7 @@ use warnings;
 use FindBin;
 use File::Temp qw(tempdir);
 use JSON;
+use Time::HiRes qw(time);
 use Test::More;
 
 my $script = "$FindBin::RealBin/../smsclient.pl";
@@ -21,9 +22,10 @@ my $run    = 0;
 # Run smsclient.pl with the stubs. Options:
 #   args   => [...]      command-line arguments
 #   stdin  => '...'      message text
-#   config => '...'      config file contents; passed with -c (a token_file
-#                        line is added to [rcell] unless the config sets it
-#                        or has no [rcell] section)
+#   config => '...'      config file contents; passed with -c. Unless the
+#                        config sets them or has no [rcell] section,
+#                        token_file is set to a per-run file and
+#                        retry_delay to 0 so tests run quickly.
 #   env    => {...}      STUB_* response codes
 #   token  => '...'      token already saved from an earlier run, in the
 #                        old "token=..." format
@@ -40,6 +42,9 @@ sub run_client {
         my $config = $o{config};
         if ($config =~ /^\[rcell\]/m && $config !~ /^\s*token_file\b/m) {
             $config =~ s/^\[rcell\]\n/[rcell]\ntoken_file = $token\n/m;
+        }
+        if ($config =~ /^\[rcell\]/m && $config !~ /^\s*retry_delay\b/m) {
+            $config =~ s/^\[rcell\]\n/[rcell]\nretry_delay = 0\n/m;
         }
         write_file("$base.conf", $config);
         unshift @args, '-c', "$base.conf";
@@ -297,7 +302,9 @@ for my $number ('555123456', '55512345678', '555-123-4567', 'abcdefghij') {
 {
     my $r = run_client(config => $config, env => { STUB_WHOAMI => 500 },
         args => ['-p', '5551234567'], stdin => "hi\n");
-    isnt($r->{exit}, 0, 'rCell error (500) on token check is an error');
+    is($r->{exit}, 1, 'rCell error (500) on token check exits 1');
+    like($r->{err}, qr/rCell error checking the login token \(HTTP 500\)/,
+        'rCell error on token check reported');
     is(scalar(calls_of($r, 'POST')), 0, 'nothing sent after a 500 on token check');
 }
 
@@ -333,6 +340,94 @@ for my $number ('555123456', '55512345678', '555-123-4567', 'abcdefghij') {
     my $r = run_client(config => $config, env => { STUB_POST => '500' },
         args => ['-p', '5551234567'], stdin => "hi\n");
     is(scalar(calls_of($r, 'POST')), 5, 'gives up after 5 failed sends');
+    is($r->{exit}, 1, 'exit 1 when the message could not be sent');
+    like($r->{err}, qr/rCell did not accept the message after 5 attempts \(HTTP 500\)/,
+        'failure to send reported');
+}
+
+#
+# rCell errors
+#
+
+{
+    my $r = run_client(config => "${config}retries = 2\n", env => { STUB_POST => '500' },
+        args => ['-p', '5551234567'], stdin => "hi\n");
+    is(scalar(calls_of($r, 'POST')), 2, 'retries setting limits the attempts');
+}
+
+{
+    my $start = time();
+    run_client(config => "${config}retries = 2\nretry_delay = 1\n", env => { STUB_POST => '500' },
+        args => ['-p', '5551234567'], stdin => "hi\n");
+    my $elapsed = time() - $start;
+    cmp_ok($elapsed, '>=', 1, 'retry_delay waits between attempts');
+    cmp_ok($elapsed, '<', 2, 'no wait after the last attempt');
+}
+
+for my $code (401, 403) {
+    my $r = run_client(config => $config, token => 'GOOD', env => {
+            STUB_WHOAMI => 200, STUB_POST => "$code,200" },
+        args => ['-p', '5551234567'], stdin => "hi\n");
+    is($r->{exit}, 0, "token rejected while sending ($code): message still sent");
+    is_deeply([ map { $_->[1] } calls_of($r, 'POST') ], [
+        '/api/sms/outbox?token=GOOD',
+        '/api/sms/outbox?token=NEWTOKEN',
+    ], "token rejected while sending ($code): logs in again and resends");
+    like(read_file($r->{token_file}), qr/NEWTOKEN/, "token rejected while sending ($code): new token saved");
+}
+
+{
+    my $r = run_client(config => "${config}retries = 1\n", env => { STUB_POST => '401,401' },
+        args => ['-p', '5551234567'], stdin => "hi\n");
+    is(scalar(calls_of($r, 'POST')), 2, 'logs in again only once per message');
+    is($r->{exit}, 1, 'token rejected after logging in again: exit 1');
+}
+
+for my $code (400, 404, 413) {
+    my $r = run_client(config => $config, env => { STUB_POST => $code },
+        args => ['-p', '5551234567'], stdin => "hi\n");
+    is(scalar(calls_of($r, 'POST')), 1, "rejected message ($code) is not retried");
+    is($r->{exit}, 1, "rejected message ($code): exit 1");
+    like($r->{err}, qr/rCell rejected the message \(HTTP $code\)/, "rejected message ($code) reported");
+}
+
+for my $code (408, 429) {
+    my $r = run_client(config => $config, env => { STUB_POST => "$code,200" },
+        args => ['-p', '5551234567'], stdin => "hi\n");
+    is(scalar(calls_of($r, 'POST')), 2, "temporary refusal ($code) is retried");
+    is($r->{exit}, 0, "temporary refusal ($code): sent on retry");
+}
+
+{
+    my $r = run_client(config => $config, env => { STUB_LOGIN => 500 },
+        args => ['-p', '5551234567'], stdin => "hi\n");
+    is($r->{exit}, 1, 'login failure: exit 1');
+    like($r->{err}, qr/rCell login failed \(HTTP 500\)/, 'login failure reported');
+    is(scalar(calls_of($r, 'POST')), 0, 'login failure: nothing sent');
+}
+
+for my $body ('{"result":{}}', 'not json', '[]') {
+    my $r = run_client(config => $config, env => { STUB_LOGIN_BODY => $body },
+        args => ['-p', '5551234567'], stdin => "hi\n");
+    is($r->{exit}, 1, "login without a token ($body): exit 1");
+    like($r->{err}, qr/rCell login failed \(HTTP 200\)/, "login without a token ($body) reported");
+    is(scalar(calls_of($r, 'POST')), 0, "login without a token ($body): nothing sent");
+}
+
+{
+    my $r = run_client(config => $config, args => ['-p', '5551234567'], stdin => "hi\n");
+    my ($ua) = calls_of($r, 'ua_new');
+    is($ua->[1], 'timeout=15', 'HTTP timeout defaults to 15 seconds');
+    $r = run_client(config => "${config}http_timeout = 30\n", args => ['-p', '5551234567'], stdin => "hi\n");
+    ($ua) = calls_of($r, 'ua_new');
+    is($ua->[1], 'timeout=30', 'http_timeout setting is used');
+}
+
+for my $bad ('retries = 0', 'retries = two', 'http_timeout = 0', 'retry_delay = -1', 'retry_delay = 1.5') {
+    my $r = run_client(config => "${config}$bad\n", args => ['-p', '5551234567'], stdin => "hi\n");
+    isnt($r->{exit}, 0, "invalid setting '$bad' is an error");
+    like($r->{err}, qr/must be a whole number/, "invalid setting '$bad' reported");
+    is(scalar(rcell_requests($r)), 0, "invalid setting '$bad' does not contact the rCell");
 }
 
 done_testing();
